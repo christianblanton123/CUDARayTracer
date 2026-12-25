@@ -5,26 +5,30 @@ struct hit_record;
 
 #include "ray.h"
 #include "hittable.h"
+#include "texture.h"
 
 class material {
 public:
+    __device__ virtual ~material() {}
     __device__ virtual bool scatter(const ray& r_in, const hit_record& rec, vec3& attenuation, ray& scattered, curandState* local_rand_state) const = 0;
 };
 
 class lambertian : public material {
 public:
-    __device__ lambertian(const vec3& a) : albedo(a) {}
+    __device__ lambertian(const vec3& a) : albedo(new solid_color(a)) {}
+    __device__ lambertian(texture* a) : albedo(a) {}
     __device__ virtual bool scatter(const ray& r_in, const hit_record& rec, vec3& attenuation, ray& scattered, curandState* local_rand_state) const {
         vec3 target = rec.p + rec.normal + random_in_unit_sphere(local_rand_state);
         if (target.near_zero()) {
             target = rec.normal;
         }
         scattered = ray(rec.p, target - rec.p, r_in.time());
-        attenuation = albedo;
+        attenuation = albedo->value(rec.u,rec.v,rec.p);
         return true;
     }
 
-    vec3 albedo;
+private:
+    texture* albedo;
 };
 
 class metal : public material {
@@ -55,9 +59,7 @@ public:
         float cos_theta = fmin(dot(-unit_direction, rec.normal), 1.0f);
         float sin_theta = sqrt(1.0 - cos_theta * cos_theta);
         
-        bool cannot_refract;
-        if (refraction_ratio * sin_theta > 1.0f) //double floating point instructions happen if I don't do it like this
-            cannot_refract = true;
+        bool cannot_refract = refraction_ratio * sin_theta > 1.0f;
         vec3 direction;
         
         if (cannot_refract || reflectance(cos_theta, refraction_ratio) > curand_uniform(local_rand_state))

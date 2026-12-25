@@ -361,3 +361,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Ray tracer output
+render.png
+
+# JetBrains Rider
+.idea/

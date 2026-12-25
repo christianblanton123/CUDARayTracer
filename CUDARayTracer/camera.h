@@ -4,10 +4,6 @@
 #include <curand_kernel.h>
 #include "ray.h"
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 class camera {
 public:
     __device__ camera(vec3 lookfrom, vec3 lookat, vec3 vup, float vfov, float aspect, float aperture, float focus_dist) { // vfov is top to bottom in degrees

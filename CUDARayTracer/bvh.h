@@ -10,13 +10,12 @@
 
 class bvh_node : public hittable {
 public:
-
+    //todo parallel construction bvh
     __device__ bvh_node(hittable** list, int n, curandState* local_rand_state) {
         int axis = int(3 * curand_uniform(local_rand_state));
-        
+        //randomly choose axis
         bool swapped;
-        //bubble sort
-        
+        //sort primitives
         for (int i = 0; i < n-1; i++) {
             swapped = false;
             for (int j = 0; j < n - i - 1; j++) {
@@ -30,7 +29,7 @@ public:
             if (!swapped)
                 break;
         }
-
+        //put half in each subtree
         if (n == 1) {
             left = right = list[0];
         }

@@ -87,6 +87,9 @@
     <ClInclude Include="camera.h" />
     <ClInclude Include="aabb.h" />
     <ClInclude Include="bvh.h" />
+    <ClInclude Include="rtw_stb_image.h" />
+    <ClInclude Include="texture.h" />
+    <ClInclude Include="launch.h" />
     <ClInclude Include="interval.h" />
     <ClInclude Include="material.h" />
     <ClInclude Include="sphere.h" />
@@ -99,4 +102,4 @@
   <ImportGroup Label="ExtensionTargets">
     <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 12.3.targets" />
   </ImportGroup>
-</Project>
+</Project>

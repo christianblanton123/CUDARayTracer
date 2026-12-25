@@ -1,4 +1,5 @@
 ﻿#include <iostream>
+#include <vector>
 #include <time.h>
 #include <float.h>
 #include <curand_kernel.h>
@@ -9,7 +10,12 @@
 #include "hittable_list.h"
 #include "camera.h"
 #include "material.h"
+#include "texture.h"
+#include "rtw_stb_image.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "external/stb_image_write.h"
 #include "bvh.h"
+#include "launch.h"
 // limited version of checkCudaErrors from helper_cuda.h in CUDA examples
 #define checkCudaErrors(val) check_cuda( (val), #val, __FILE__, __LINE__ )
 
@@ -83,11 +89,11 @@ __global__ void render(vec3* fb, int max_x, int max_y, int ns, camera** cam, hit
 #define RND (curand_uniform(&local_rand_state))
 #define CLAMPRND(a,b) a+(b-a)*RND
 
-__global__ void create_world(hittable** d_list, hittable** d_world, camera** d_camera, int nx, int ny, curandState* rand_state) {
+__global__ void create_world(hittable** d_list, hittable** d_world, camera** d_camera, int nx, int ny, curandState* rand_state, const unsigned char* earth_pixels, int earth_width, int earth_height) {
     if (threadIdx.x == 0 && blockIdx.x == 0) {
         curandState local_rand_state = *rand_state;
-        d_list[0] = new sphere(vec3(0, -1000.0, -1), 1000,
-            new lambertian(vec3(0.5, 0.5, 0.5)));
+        auto checker = new checker_texture(0.32f, vec3(.2, .3, .1), vec3(.9, .9, .9));
+        d_list[0] = new sphere(vec3(0, -1000, 0), 1000, new lambertian(checker));
         int i = 1;
         
         for (int a = -11; a < 11; a++) {
@@ -109,12 +115,10 @@ __global__ void create_world(hittable** d_list, hittable** d_world, camera** d_c
             }
         }
         d_list[i++] = new sphere(vec3(0, 1, 0), 1.0, new dielectric(1.5));
-        d_list[i++] = new sphere(vec3(-4, 1, 0), 1.0, new lambertian(vec3(0.4, 0.2, 0.1)));
-        d_list[i++] = new sphere(vec3(4, 1, 0), 1.0, new metal(vec3(0.7, 0.6, 0.5), 0.0));
+        d_list[i++] = new sphere(vec3(-4, 1, 0), 1.0, new metal(vec3(0.7, 0.6, 0.5), 0.0));
+        auto earth = new image_texture(earth_pixels, earth_width, earth_height);
+        d_list[i++] = new sphere(vec3(4, 1, 0), 1.0, new lambertian(earth));
         *rand_state = local_rand_state;
-        int num_hittables = 22*22+3+1;
-        hittable_list* world = new hittable_list(d_list, num_hittables);
-        world->update_bounding_box();
         hittable* w = new bvh_node(d_list, i, &local_rand_state);
         *d_world = w;
         vec3 lookfrom(13, 2, 3);
@@ -141,9 +145,9 @@ __global__ void free_world(hittable** d_list, hittable** d_world, camera** d_cam
 }
 
 int main() {
-    int nx = 1200;
-    int ny = 600;
-    int ns = 500;
+    int nx = 600;
+    int ny = 400;
+    int ns = 50;
     int tx = 8;
     int ty = 8;
 
@@ -152,9 +156,7 @@ int main() {
 
     int num_pixels = nx * ny;
     size_t fb_size = num_pixels * sizeof(vec3);
-    size_t limit=4096;
-    //checkCudaErrors(cudaThreadGetLimit(&limit, cudaLimitStackSize));
-    //checkCudaErrors(cudaThreadSetLimit(&limit, cudaLimitStackSize));
+    size_t limit=1*1024;
     checkCudaErrors(cudaDeviceSetLimit(cudaLimitStackSize, limit));
     // allocate FB
     vec3* fb;
@@ -167,9 +169,16 @@ int main() {
     checkCudaErrors(cudaMalloc((void**)&d_rand_state2, 1 * sizeof(curandState)));
 
     // we need that 2nd random state to be initialized for the world creation
-    rand_init << <1, 1 >> > (d_rand_state2);
+    launch(rand_init, 1, 1, d_rand_state2);
     checkCudaErrors(cudaGetLastError());
     checkCudaErrors(cudaDeviceSynchronize());
+
+    rtw_image earth("earthmap.jpg");
+    if (earth.height() == 0) return 1;
+    size_t earth_size = 3 * earth.width() * earth.height();
+    unsigned char* d_earth;
+    checkCudaErrors(cudaMalloc((void**)&d_earth, earth_size));
+    checkCudaErrors(cudaMemcpy(d_earth, earth.pixel_data(0, 0), earth_size, cudaMemcpyHostToDevice));
 
     // make our world of hittables & the camera
     hittable** d_list;
@@ -179,7 +188,7 @@ int main() {
     checkCudaErrors(cudaMalloc((void**)&d_world, sizeof(hittable*)));
     camera** d_camera;
     checkCudaErrors(cudaMalloc((void**)&d_camera, sizeof(camera*)));
-    create_world << <1, 1 >> > (d_list, d_world, d_camera, nx, ny, d_rand_state2);
+    launch(create_world, 1, 1, d_list, d_world, d_camera, nx, ny, d_rand_state2, d_earth, earth.width(), earth.height());
     checkCudaErrors(cudaGetLastError());
     checkCudaErrors(cudaDeviceSynchronize());
 
@@ -188,10 +197,10 @@ int main() {
     // Render our buffer
     dim3 blocks(nx / tx + 1, ny / ty + 1);
     dim3 threads(tx, ty);
-    render_init << <blocks, threads >> > (nx, ny, d_rand_state);
+    launch(render_init, blocks, threads, nx, ny, d_rand_state);
     checkCudaErrors(cudaGetLastError());
     checkCudaErrors(cudaDeviceSynchronize());
-    render << <blocks, threads >> > (fb, nx, ny, ns, d_camera, d_world, d_rand_state);
+    launch(render, blocks, threads, fb, nx, ny, ns, d_camera, d_world, d_rand_state);
     checkCudaErrors(cudaGetLastError());
     checkCudaErrors(cudaDeviceSynchronize());
     stop = clock();
@@ -199,21 +208,26 @@ int main() {
     std::cerr << "took " << timer_seconds << " seconds.\n";
 
     // Output FB as Image
-    std::cout << "P3\n" << nx << " " << ny << "\n255\n";
+    std::vector<unsigned char> pixels;
     for (int j = ny - 1; j >= 0; j--) {
         for (int i = 0; i < nx; i++) {
             size_t pixel_index = j * nx + i;
-            int ir = int(255.99 * fb[pixel_index].r());
-            int ig = int(255.99 * fb[pixel_index].g());
-            int ib = int(255.99 * fb[pixel_index].b());
-            std::cout << ir << " " << ig << " " << ib << "\n";
+            pixels.push_back(int(255.99 * fb[pixel_index].r()));
+            pixels.push_back(int(255.99 * fb[pixel_index].g()));
+            pixels.push_back(int(255.99 * fb[pixel_index].b()));
         }
     }
+    if (!stbi_write_png("render.png", nx, ny, 3, pixels.data(), 3 * nx)) {
+        std::cerr << "Could not write render.png\n";
+        return 1;
+    }
+    std::cerr << "Saved render.png\n";
 
     // clean up
     checkCudaErrors(cudaDeviceSynchronize());
-    free_world << <1, 1 >> > (d_list, d_world, d_camera);
+    launch(free_world, 1, 1, d_list, d_world, d_camera);
     checkCudaErrors(cudaGetLastError());
+    checkCudaErrors(cudaFree(d_earth));
     checkCudaErrors(cudaFree(d_camera));
     checkCudaErrors(cudaFree(d_world));
     checkCudaErrors(cudaFree(d_list));
